@@ -3,6 +3,12 @@
   "module": "index.ts",
   "type": "module",
   "private": true,
+  "scripts": {
+    "dev": "bun index.ts",
+    "build": "prisma generate",
+    "start": "bun index.ts",
+    "db:push": "prisma db push"
+  },
   "devDependencies": {
     "@types/bun": "latest",
     "@types/pg": "^8.21.0",

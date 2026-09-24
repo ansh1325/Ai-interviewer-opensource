@@ -22,14 +22,17 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.raw({ type: "multipart/form-data", limit: "50mb" }));
 
 async function callGemini(contents: any, fallbackText: string, maxTokens = 250): Promise<string> {
+  // Reliable prioritized model list with automatic fallbacks
   const models = [
-    "gemini-2.5-flash-exp",
-    "gemini-2.0-flash-exp",
+    "gemini-2.0-flash",
     "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-2.0-flash-lite",
     "gemini-1.5-flash-8b",
   ];
 
   if (!genAIClient) {
+    console.warn("No Gemini API client configured, using fallback text.");
     return fallbackText;
   }
 
@@ -50,7 +53,7 @@ async function callGemini(contents: any, fallbackText: string, maxTokens = 250):
         return text.replace(/[*#_`~]/g, "").trim();
       }
     } catch (err: any) {
-      console.warn(`Model ${modelName} failed, trying next:`, err?.message || err);
+      console.warn(`Model ${modelName} failed/rate-limited, trying next model:`, err?.message || err);
     }
   }
 
@@ -353,6 +356,7 @@ app.get("/api/v1/result/:interviewId", async (req, res) => {
   }
 });
 
-app.listen(3001, () => {
-  console.log("Server listening on port 3001");
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
 });
