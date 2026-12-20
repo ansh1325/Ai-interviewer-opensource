@@ -5,6 +5,8 @@
 
 An autonomous, low-latency, voice-driven technical interview platform. Candidates submit their GitHub profile; the system analyzes their public repositories, conducts an interactive, multi-turn technical interview through direct speech, and evaluates performance with an AI-generated score and structured feedback.
 
+![AI Technical Interviewer Live Preview](docs/demo.gif)
+
 [![Turborepo](https://img.shields.io/badge/Monorepo-Turborepo-ef4444?logo=turborepo)](https://turbo.build/)
 [![React 19](https://img.shields.io/badge/Frontend-React%2019%20%2F%20Vite-blue?logo=react)](https://react.dev/)
 [![Bun & Express](https://img.shields.io/badge/Backend-Bun%20%2F%20Express-000000?logo=bun)](https://bun.sh/)
