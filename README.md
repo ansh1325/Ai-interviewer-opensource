@@ -21,35 +21,35 @@ Traditional AI voice assistants pipe conversations through a 3-stage waterfall: 
 This application optimizes the pipeline by streaming raw WebM audio directly to **Gemini 2.0 Flash's multimodal engine** while maintaining strict conversational state in PostgreSQL:
 
 ```mermaid
-graph TD
-    User([Candidate Microphone / Browser])
+flowchart TD
+    User(["Candidate Microphone &amp; Browser"])
     
-    subgraph Frontend ["Frontend (React 19 + Bun SPA)"]
-        AudioRec[MediaRecorder Audio Capture]
-        AudioVis[Web Audio API RMS Visualizer]
-        TTS[Browser SpeechSynthesis Engine]
+    subgraph Frontend["Frontend (React 19 + Bun SPA)"]
+        AudioRec["MediaRecorder Audio Capture"]
+        AudioVis["Web Audio API RMS Visualizer"]
+        TTS["Browser SpeechSynthesis Engine"]
     end
 
-    subgraph Backend ["API Gateway (Express.js on Bun)"]
-        Scraper[GitHub Profile Ingestion]
-        SessionMgr[Interview Session Orchestrator]
-        Scorer[Rubric Evaluation Engine]
+    subgraph Backend["API Gateway (Express.js on Bun)"]
+        Scraper["GitHub Profile Ingestion"]
+        SessionMgr["Interview Session Orchestrator"]
+        Scorer["Rubric Evaluation Engine"]
     end
 
-    subgraph Cloud ["External Services"]
-        Gemini[Google Gemini 2.0 Flash Multimodal API]
-        Postgres[(PostgreSQL via Prisma ORM)]
+    subgraph Cloud["External Services"]
+        Gemini["Google Gemini Multimodal API"]
+        Postgres[("PostgreSQL via Prisma ORM")]
     end
 
-    User -->|Spoken Answer| AudioRec
-    User -->|Voice Stream| AudioVis
-    AudioRec -->|Base64 WebM Chunks| SessionMgr
-    SessionMgr -->|Inline Audio + Chat History| Gemini
-    Gemini -->|Next Question & Evaluation| SessionMgr
-    SessionMgr -->|Structured Response| Frontend
-    Frontend -->|Spoken Audio Output| TTS
-    SessionMgr -->|Persist Turns & Scores| Postgres
-    Scraper -->|Scraped Repos & Languages| Postgres
+    User -->|"Spoken Answer"| AudioRec
+    User -->|"Voice Stream"| AudioVis
+    AudioRec -->|"Base64 WebM Chunks"| SessionMgr
+    SessionMgr -->|"Inline Audio + Chat History"| Gemini
+    Gemini -->|"Next Question & Evaluation"| SessionMgr
+    SessionMgr -->|"Structured Response"| Frontend
+    Frontend -->|"Spoken Audio Output"| TTS
+    SessionMgr -->|"Persist Turns & Scores"| Postgres
+    Scraper -->|"Scraped Repos & Languages"| Postgres
 ```
 
 ---
@@ -72,7 +72,7 @@ graph TD
 
 ### 4. Resilient Fallback Cascade
 * Implements a tiered fallback strategy across Google GenAI models (`gemini-2.0-flash` ➔ `gemini-1.5-flash` ➔ `gemini-1.5-8b`).
-* Gracefully degrades to predetermined conversational anchors in the event of unexpected network drops or rate limit limits, preventing session crashes mid-interview.
+* Gracefully degrades to predetermined conversational anchors in the event of unexpected network drops or rate limits, preventing session crashes mid-interview.
 
 ---
 
