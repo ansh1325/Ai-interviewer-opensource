@@ -216,7 +216,11 @@ export function Interview() {
     };
   }, [isRecording]);
 
-  const submitPayloadToSession = async (payload: { audio?: string; mimeType?: string; transcript?: string }) => {
+  const submitPayloadToSession = async (payload: {
+    audio?: string;
+    mimeType?: string;
+    transcript?: string;
+  }): Promise<boolean> => {
     setIsProcessing(true);
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/session/${interviewId}`, {
@@ -229,7 +233,7 @@ export function Interview() {
       if (!res.ok) {
         toast.error(data.error || "Could not process your response. Please try again or type your answer.");
         setShowTextInput(true);
-        return;
+        return false;
       }
 
       const capturedAnswer = data.userTranscript || payload.transcript || "(Voice response)";
@@ -250,9 +254,11 @@ export function Interview() {
       if (data.isComplete) {
         toast.success("Interview questions complete! Click End Session to view your rubric score.");
       }
+      return true;
     } catch (err) {
       console.error("Send answer failed:", err);
       toast.error("Network error submitting your answer. Please retry.");
+      return false;
     } finally {
       setIsProcessing(false);
     }
@@ -376,8 +382,10 @@ export function Interview() {
     e.preventDefault();
     const text = typedAnswer.trim();
     if (!text || isProcessing) return;
-    setTypedAnswer("");
-    await submitPayloadToSession({ transcript: text });
+    const ok = await submitPayloadToSession({ transcript: text });
+    if (ok) {
+      setTypedAnswer("");
+    }
   };
 
   const handleEndSession = async () => {

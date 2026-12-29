@@ -71,7 +71,7 @@ flowchart TD
 * Feeds continuous volume percentages into smooth waveform animations with clean unmount/stream cleanup.
 
 ### 4. Multi-Provider AI Cascade & Single-Flight Evaluation
-* Cascades conversation turns and rubric scoring across **Groq (`llama-3.3-70b-versatile`) → Google Gemini (`gemini-2.5-flash`) → OpenRouter (`openrouter/free`) → Repo-Aware Deterministic Fallback** so free-tier quota limits never break an active interview.
+* Cascades conversation turns and rubric scoring across **Groq (`qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) → Google Gemini (`gemini-2.5-flash`) → OpenRouter (`openrouter/free`) → Repo-Aware Deterministic Fallback** so free-tier quota limits never break an active interview.
 * Uses single-flight atomic evaluation locks on `/api/v1/result/:interviewId` and enforces an honest `0/10` guard when no candidate responses were submitted.
 
 ---

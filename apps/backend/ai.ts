@@ -31,17 +31,17 @@ export interface AICompletionResult {
   model: string;
 }
 
-const GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const GEMINI_MODELS = [
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
   "gemini-3-flash-preview",
+  "gemini-flash-latest",
 ];
 const OPENROUTER_MODELS = [
   "openrouter/free",
-  "meta-llama/llama-3.3-70b-instruct:free",
-  "google/gemma-3-27b-it:free",
+  "google/gemma-4-31b-it:free",
+  "nvidia/nemotron-3.5-lightning:free",
 ];
 
 const TRACK_LABELS: Record<string, string> = {
@@ -53,7 +53,11 @@ const TRACK_LABELS: Record<string, string> = {
 };
 
 export function stripSpeechMarkdown(raw: string): string {
-  return (raw || "").replace(/[*#_`~>]/g, "").replace(/\s+/g, " ").trim();
+  return (raw || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/[*#_`~>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function getConfiguredAIProviders(overrides?: AIKeyOverrides): string[] {
@@ -517,7 +521,7 @@ Instructions:
 3. Ask ONE concrete architectural or design-decision question tailored specifically to that project (never ask generic filler).`;
 
   const generated = await generateChatText(systemInstruction, userPrompt, {
-    maxTokens: 240,
+    maxTokens: 700,
     temperature: 0.7,
     keyOverrides,
   });
@@ -589,7 +593,7 @@ Rules:
 2. Advance to a genuinely NEW technical question aligned with Current Stage Objective that has ZERO overlap with Questions Already Asked.`;
 
   const generated = await generateChatText(systemInstruction, userPrompt, {
-    maxTokens: 250,
+    maxTokens: 750,
     temperature: 0.72,
     keyOverrides,
   });
