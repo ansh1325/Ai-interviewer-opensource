@@ -144,7 +144,7 @@ export function Result() {
                   </p>
                   {result.repos && result.repos.length > 0 && (
                     <div className="flex flex-wrap gap-2 pt-2 justify-center md:justify-start">
-                      {result.repos.slice(0, 5).map((r) => (
+                      {result.repos.slice(0, 6).map((r) => (
                         <span
                           key={r.name}
                           className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-muted-foreground"

@@ -33,9 +33,9 @@ export interface AICompletionResult {
 
 const GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 const GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
   "gemini-3-flash-preview",
+  "gemini-flash-lite-latest",
+  "gemini-3.5-flash-lite",
   "gemini-flash-latest",
 ];
 const OPENROUTER_MODELS = [
@@ -176,7 +176,7 @@ async function callGeminiREST(
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents: [{ role: "user", parts }],
         generationConfig: {
-          maxOutputTokens: maxTokens,
+          maxOutputTokens: Math.max(maxTokens, 1600),
           temperature,
         },
       }),
@@ -189,7 +189,12 @@ async function callGeminiREST(
     throw new Error(`Gemini HTTP ${resp.status}: ${errText.slice(0, 180)}`);
   }
   const data: any = await resp.json();
-  const text = data?.candidates?.[0]?.content?.parts
+  const candidate = data?.candidates?.[0];
+  if (candidate?.finishReason === "MAX_TOKENS") {
+    throw new Error(`Gemini ${model} truncated at MAX_TOKENS`);
+  }
+  const text = candidate?.content?.parts
+    ?.filter((p: any) => !p?.thought)
     ?.map((p: any) => p?.text || "")
     .join("")
     .trim();
@@ -333,7 +338,7 @@ export async function transcribeAudioBuffer(
 
     if (geminiKey) {
       const base64 = audioBuffer.toString("base64");
-      for (const model of ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]) {
+      for (const model of ["gemini-3-flash-preview", "gemini-flash-lite-latest", "gemini-3.5-flash-lite"]) {
         try {
           const txt = await callGeminiREST(
             geminiKey,
@@ -521,16 +526,18 @@ Instructions:
 3. Ask ONE concrete architectural or design-decision question tailored specifically to that project (never ask generic filler).`;
 
   const generated = await generateChatText(systemInstruction, userPrompt, {
-    maxTokens: 700,
+    maxTokens: 1600,
     temperature: 0.7,
     keyOverrides,
   });
   if (generated && generated.text.trim()) {
     let cleaned = stripSpeechMarkdown(generated.text);
-    if (!cleaned.includes("?")) {
+    if (!cleaned.includes("?") && /[.!]$/.test(cleaned)) {
       cleaned += " How did you design the core architecture and handle failures in that system?";
     }
-    return { text: cleaned, provider: generated.provider, model: generated.model };
+    if (cleaned.includes("?")) {
+      return { text: cleaned, provider: generated.provider, model: generated.model };
+    }
   }
 
   return {
@@ -593,7 +600,7 @@ Rules:
 2. Advance to a genuinely NEW technical question aligned with Current Stage Objective that has ZERO overlap with Questions Already Asked.`;
 
   const generated = await generateChatText(systemInstruction, userPrompt, {
-    maxTokens: 750,
+    maxTokens: 1600,
     temperature: 0.72,
     keyOverrides,
   });

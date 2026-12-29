@@ -84,7 +84,9 @@ export function Form() {
     const normalizedUrl = normalizeGithubInput(cleaned);
     setLoading(true);
     const slowTimer = setTimeout(() => {
-      toast.info("Waking Render free instance & analyzing GitHub READMEs/dependencies (~20-45s on cold start)...");
+      toast.info("Waking Render free instance & analyzing GitHub READMEs/dependencies (~20-45s on cold start)...", {
+        id: "wake-render-toast",
+      });
     }, 4500);
 
     try {
@@ -101,6 +103,7 @@ export function Form() {
           headers: buildKeyHeaders(keyConfig),
         }
       );
+      toast.dismiss("wake-render-toast");
       navigate(`/interview/${response.data.id}`, {
         state: {
           repos: response.data.repos || [],
@@ -110,12 +113,14 @@ export function Form() {
         },
       });
     } catch (e: any) {
+      toast.dismiss("wake-render-toast");
       const msg =
         e?.response?.data?.message ||
         "Could not start interview. Please verify your GitHub username or wait a moment for the backend to wake up.";
       toast.error(msg);
     } finally {
       clearTimeout(slowTimer);
+      toast.dismiss("wake-render-toast");
       setLoading(false);
     }
   }
@@ -293,13 +298,22 @@ export function Form() {
         </div>
 
         {showKeys && (
-          <div className="w-full mt-3 p-4 rounded-2xl bg-background/90 border border-border space-y-2.5 text-xs">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveKeys();
+            }}
+            className="w-full mt-3 p-4 rounded-2xl bg-background/90 border border-border space-y-2.5 text-xs"
+          >
             <p className="text-muted-foreground">
-              Optional free-tier keys stored only in this browser tab (`sessionStorage`) for zero-rate-limit demos:
+              Optional free-tier keys stored only in this browser tab (
+              <code className="px-1 py-0.5 rounded bg-white/10 font-mono text-[11px] text-foreground">sessionStorage</code>
+              ) for zero-rate-limit demos:
             </p>
             <Input
               id="groq-key"
               type="password"
+              autoComplete="off"
               placeholder="Groq API Key (gsk_...) — console.groq.com"
               value={keyConfig.groqKey}
               onChange={(e) => setKeyConfig({ ...keyConfig, groqKey: e.target.value })}
@@ -308,6 +322,7 @@ export function Form() {
             <Input
               id="gemini-key"
               type="password"
+              autoComplete="off"
               placeholder="Gemini API Key (AIza...) — aistudio.google.com"
               value={keyConfig.geminiKey}
               onChange={(e) => setKeyConfig({ ...keyConfig, geminiKey: e.target.value })}
@@ -316,6 +331,7 @@ export function Form() {
             <Input
               id="openrouter-key"
               type="password"
+              autoComplete="off"
               placeholder="OpenRouter Key (sk-or-...) — openrouter.ai"
               value={keyConfig.openrouterKey}
               onChange={(e) => setKeyConfig({ ...keyConfig, openrouterKey: e.target.value })}
@@ -325,11 +341,11 @@ export function Form() {
               <Button type="button" variant="outline" size="sm" onClick={() => setShowKeys(false)}>
                 Close
               </Button>
-              <Button type="button" size="sm" onClick={handleSaveKeys}>
+              <Button type="submit" size="sm">
                 Save Session Keys
               </Button>
             </div>
-          </div>
+          </form>
         )}
       </div>
     </div>

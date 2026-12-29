@@ -85,7 +85,7 @@ export async function calculateResult(
     systemInstruction,
     `${contextBanner}Interview Transcript:\n${formattedTranscript}`,
     {
-      maxTokens: 450,
+      maxTokens: 1600,
       temperature: 0.2,
       keyOverrides,
     }

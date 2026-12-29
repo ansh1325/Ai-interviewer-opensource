@@ -444,7 +444,7 @@ export function Interview() {
       {repos.length > 0 && (
         <div className="z-10 max-w-6xl mx-auto w-full px-4 md:px-8 pt-3 flex flex-wrap items-center justify-center gap-2">
           <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-wider">Inspected Repos:</span>
-          {repos.slice(0, 4).map((r) => (
+          {repos.slice(0, 6).map((r) => (
             <span
               key={r.name}
               className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-foreground/85"
@@ -555,37 +555,57 @@ export function Interview() {
               Live Caption: "{liveSpeechDraft}"
             </div>
           )}
-
-          {transcriptLog.length > 0 && (
-            <div className="w-full max-h-44 overflow-y-auto px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2 text-xs">
-              {transcriptLog.slice(-6).map((t, idx) => (
-                <div key={idx} className={t.role === "Assistant" ? "text-muted-foreground" : "text-accent"}>
-                  <span className="font-bold uppercase mr-1.5">{t.role === "Assistant" ? "AI:" : "You:"}</span>
-                  <span>{t.content}</span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </main>
 
+      {transcriptLog.length > 0 && (
+        <section className="z-10 max-w-5xl mx-auto w-full px-4 md:px-8 pb-4">
+          <div className="w-full max-h-44 overflow-y-auto px-4 py-3 rounded-2xl bg-card/60 border border-white/10 space-y-2 text-xs">
+            <div className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground pb-1 border-b border-white/5">
+              Conversation Transcript ({transcriptLog.length} messages)
+            </div>
+            {transcriptLog.slice(-8).map((t, idx) => (
+              <div
+                key={idx}
+                className={
+                  t.role === "Assistant"
+                    ? "text-foreground/85 bg-primary/5 border border-primary/15 rounded-lg px-3 py-2"
+                    : "text-accent bg-accent/5 border border-accent/15 rounded-lg px-3 py-2"
+                }
+              >
+                <span className="font-bold uppercase mr-1.5">{t.role === "Assistant" ? "AI Evaluator:" : "You:"}</span>
+                <span>{t.content}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <footer className="z-10 px-4 md:px-8 py-4 border-t border-border bg-background/70 backdrop-blur-md space-y-3">
         {showTextInput && (
-          <form onSubmit={handleTextSubmit} className="max-w-4xl mx-auto flex gap-2">
-            <input
+          <form onSubmit={handleTextSubmit} className="max-w-4xl mx-auto flex items-end gap-2">
+            <textarea
               id="candidate-answer-input"
               name="answer"
-              type="text"
+              rows={2}
               value={typedAnswer}
               onChange={(e) => setTypedAnswer(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (typedAnswer.trim() && !isProcessing && !isEnding) {
+                    handleTextSubmit(e as unknown as React.FormEvent);
+                  }
+                }
+              }}
               disabled={isProcessing || isEnding}
-              placeholder="Type your detailed technical answer (architecture, trade-offs, DB, edge cases)..."
-              className="flex-1 h-11 px-4 rounded-xl bg-white/5 border border-white/15 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+              placeholder="Type your detailed technical answer (Enter to send, Shift+Enter for new line)..."
+              className="flex-1 min-h-[52px] max-h-36 px-4 py-2.5 rounded-xl bg-white/5 border border-white/15 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-y"
             />
             <Button
               type="submit"
               disabled={isProcessing || !typedAnswer.trim() || isEnding}
-              className="h-11 px-4 rounded-xl bg-primary text-primary-foreground cursor-pointer flex items-center gap-1.5"
+              className="h-11 px-4 rounded-xl bg-primary text-primary-foreground cursor-pointer flex items-center gap-1.5 shrink-0"
             >
               <Send className="w-4 h-4" />
               Send
