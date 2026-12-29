@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "@/lib/config";
+import { buildKeyHeaders } from "@/lib/keys";
 import axios from "axios";
 import { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
@@ -28,7 +29,10 @@ export function Result() {
     if (!interviewId) return;
     try {
       setErrorMsg(null);
-      const response = await axios.get(`${BACKEND_URL}/api/v1/result/${interviewId}`, { timeout: 25000 });
+      const response = await axios.get(`${BACKEND_URL}/api/v1/result/${interviewId}`, {
+        timeout: 25000,
+        headers: buildKeyHeaders(),
+      });
       setResult(response.data);
       return response.data?.status;
     } catch (err: any) {

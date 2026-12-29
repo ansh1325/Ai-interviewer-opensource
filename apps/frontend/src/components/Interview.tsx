@@ -1,4 +1,5 @@
 import { BACKEND_URL } from "@/lib/config";
+import { buildKeyHeaders } from "@/lib/keys";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate, useLocation } from "react-router";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ interface RepoBadge {
   name: string;
   language?: string;
   starCount?: number;
+  detectedStack?: string[];
 }
 
 const BAR_WEIGHTS = [0.65, 0.9, 1.0, 0.85, 0.75, 0.6];
@@ -23,18 +25,16 @@ export function Interview() {
   const { interviewId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const routeState = (location.state as { repos?: RepoBadge[]; username?: string } | null) || null;
+  const routeState = (location.state as { repos?: RepoBadge[]; username?: string; track?: string } | null) || null;
 
-  const [userSpeaking, setUserSpeaking] = useState(false);
   const [aiSpeaking, setAiSpeaking] = useState(false);
-  const [userVolume, setUserVolume] = useState(0);
-  const [aiVolume, setAiVolume] = useState(0);
+  const [userSpeaking, setUserSpeaking] = useState(false);
   const [sessionTime, setSessionTime] = useState("00:00");
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [micAvailable, setMicAvailable] = useState<boolean | null>(null);
-  const [showTextInput, setShowTextInput] = useState(false);
+  const [showTextInput, setShowTextInput] = useState(true);
   const [typedAnswer, setTypedAnswer] = useState("");
   const [liveSpeechDraft, setLiveSpeechDraft] = useState("");
   const [turnCount, setTurnCount] = useState(0);
@@ -46,11 +46,12 @@ export function Interview() {
   const [transcriptLog, setTranscriptLog] = useState<ChatTurn[]>([]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<any>(null);
   const speechTranscriptRef = useRef<string>("");
   const audioChunksRef = useRef<Blob[]>([]);
   const hasInitializedRef = useRef(false);
+  const userOrbRef = useRef<HTMLDivElement | null>(null);
+  const barRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     let seconds = 0;
@@ -81,18 +82,9 @@ export function Interview() {
       if (englishVoice) utterance.voice = englishVoice;
     }
 
-    utterance.onstart = () => {
-      setAiSpeaking(true);
-      setAiVolume(60);
-    };
-    utterance.onend = () => {
-      setAiSpeaking(false);
-      setAiVolume(0);
-    };
-    utterance.onerror = () => {
-      setAiSpeaking(false);
-      setAiVolume(0);
-    };
+    utterance.onstart = () => setAiSpeaking(true);
+    utterance.onend = () => setAiSpeaking(false);
+    utterance.onerror = () => setAiSpeaking(false);
 
     window.speechSynthesis.speak(utterance);
   }, []);
@@ -106,7 +98,6 @@ export function Interview() {
     }
   }, []);
 
-  // Fetch initial interviewer question
   useEffect(() => {
     if (hasInitializedRef.current || !interviewId) return;
     hasInitializedRef.current = true;
@@ -117,13 +108,11 @@ export function Interview() {
         setIsProcessing(true);
         const res = await fetch(`${BACKEND_URL}/api/v1/session/${interviewId}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...buildKeyHeaders() },
           body: JSON.stringify({ isInitial: true }),
         });
 
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
         const data = await res.json();
         if (!isMounted) return;
@@ -142,7 +131,7 @@ export function Interview() {
       } catch (err) {
         console.error("Initial greeting error:", err);
         if (isMounted) {
-          setAiText("Failed to reach backend server. You can refresh or use Type Answer to retry.");
+          setAiText("Failed to reach backend server. You can refresh or submit an answer below to retry.");
           toast.error("Failed to connect to the interview backend.");
         }
       } finally {
@@ -153,58 +142,70 @@ export function Interview() {
     initInterviewGreeting();
     return () => {
       isMounted = false;
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     };
   }, [interviewId, speakText]);
 
-  // Passive microphone level setup — cleanly falls back to Type mode if no mic/permission
+  // Animate microphone bars via direct DOM styles ONLY while recording (avoids 60fps React re-render freezes)
   useEffect(() => {
-    let animationFrameId: number;
+    if (!isRecording) {
+      setUserSpeaking(false);
+      if (userOrbRef.current) userOrbRef.current.style.transform = "scale(1)";
+      barRefs.current.forEach((bar) => {
+        if (bar) bar.style.height = "8px";
+      });
+      return;
+    }
+
+    let animationFrameId = 0;
     let audioCtx: AudioContext | null = null;
     let localStream: MediaStream | null = null;
     let cancelled = false;
+    let prevSpeaking = false;
 
     (async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setMicAvailable(false);
-        setShowTextInput(true);
-        return;
-      }
-
       try {
         localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (cancelled) {
           localStream.getTracks().forEach((t) => t.stop());
           return;
         }
-        mediaStreamRef.current = localStream;
-        setMicAvailable(true);
-
         audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-        const userSource = audioCtx.createMediaStreamSource(localStream);
-        const userAnalyser = audioCtx.createAnalyser();
-        userAnalyser.fftSize = 64;
-        userSource.connect(userAnalyser);
-        const userBuffer = new Uint8Array(userAnalyser.frequencyBinCount);
+        const source = audioCtx.createMediaStreamSource(localStream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+        source.connect(analyser);
+        const buffer = new Uint8Array(analyser.frequencyBinCount);
 
-        const checkSpeech = () => {
-          userAnalyser.getByteFrequencyData(userBuffer);
-          let userSum = 0;
-          for (let i = 0; i < userBuffer.length; i++) {
-            userSum += userBuffer[i] || 0;
+        const updateVisuals = () => {
+          if (cancelled) return;
+          analyser.getByteFrequencyData(buffer);
+          let sum = 0;
+          for (let i = 0; i < buffer.length; i++) sum += buffer[i] || 0;
+          const vol = Math.min(100, Math.round((sum / Math.max(1, buffer.length) / 128) * 100));
+          const nowSpeaking = vol > 12;
+
+          if (nowSpeaking !== prevSpeaking) {
+            prevSpeaking = nowSpeaking;
+            setUserSpeaking(nowSpeaking);
           }
-          const userAvg = userSum / Math.max(1, userBuffer.length);
-          const normUserVol = Math.min(100, Math.round((userAvg / 128) * 100));
-          setUserVolume(normUserVol);
-          setUserSpeaking(normUserVol > 12);
-          animationFrameId = requestAnimationFrame(checkSpeech);
+
+          if (userOrbRef.current) {
+            userOrbRef.current.style.transform = `scale(${1 + (vol / 100) * 0.35})`;
+            userOrbRef.current.style.opacity = nowSpeaking ? "0.8" : "0.25";
+          }
+          barRefs.current.forEach((bar, i) => {
+            if (!bar) return;
+            const weight = BAR_WEIGHTS[i] ?? 0.7;
+            const px = nowSpeaking ? Math.max(10, Math.round(50 * ((vol / 100) * 0.9 + 0.25) * weight)) : 8;
+            bar.style.height = `${px}px`;
+            bar.style.opacity = nowSpeaking ? "0.95" : "0.35";
+          });
+
+          animationFrameId = requestAnimationFrame(updateVisuals);
         };
-        checkSpeech();
-      } catch {
-        if (!cancelled) {
-          setMicAvailable(false);
-          setShowTextInput(true);
-        }
-      }
+        updateVisuals();
+      } catch {}
     })();
 
     return () => {
@@ -212,23 +213,15 @@ export function Interview() {
       cancelAnimationFrame(animationFrameId);
       if (audioCtx) audioCtx.close().catch(() => {});
       if (localStream) localStream.getTracks().forEach((t) => t.stop());
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-      }
-      if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
     };
-  }, []);
+  }, [isRecording]);
 
   const submitPayloadToSession = async (payload: { audio?: string; mimeType?: string; transcript?: string }) => {
     setIsProcessing(true);
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/session/${interviewId}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...buildKeyHeaders() },
         body: JSON.stringify(payload),
       });
 
@@ -334,8 +327,12 @@ export function Interview() {
       return;
     }
 
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMicAvailable(false);
+      setShowTextInput(true);
+      toast.info("Microphone API not available in this browser — type your answer below.");
+      return;
     }
 
     audioChunksRef.current = [];
@@ -371,7 +368,7 @@ export function Interview() {
       .catch(() => {
         setMicAvailable(false);
         setShowTextInput(true);
-        toast.info("Microphone unavailable — switched to text response mode.");
+        toast.info("Microphone access blocked — submit answers via the text input below.");
       });
   };
 
@@ -392,14 +389,13 @@ export function Interview() {
         mediaRecorderRef.current.stop();
       } catch {}
     }
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     try {
-      await fetch(`${BACKEND_URL}/api/v1/result/${interviewId}/evaluate`, { method: "POST" });
-    } catch {
-      // Result page will also retry evaluation safely
-    }
+      await fetch(`${BACKEND_URL}/api/v1/result/${interviewId}/evaluate`, {
+        method: "POST",
+        headers: buildKeyHeaders(),
+      });
+    } catch {}
     navigate(`/result/${interviewId}`);
   };
 
@@ -410,7 +406,7 @@ export function Interview() {
 
       <header className="z-10 px-4 md:px-8 py-4 border-b border-border bg-background/60 backdrop-blur-md flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="w-2.5 h-2.5 rounded-full bg-primary animate-pulse" />
+          <div className="w-2.5 h-2.5 rounded-full bg-primary" />
           <span className="font-display font-bold tracking-widest text-xs md:text-sm text-foreground/80 uppercase">
             Technical Session
           </span>
@@ -431,7 +427,7 @@ export function Interview() {
             </span>
           )}
           <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/5 border border-white/10 font-mono text-xs md:text-sm text-muted-foreground">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             LIVE: {sessionTime}
           </div>
         </div>
@@ -439,20 +435,25 @@ export function Interview() {
 
       {repos.length > 0 && (
         <div className="z-10 max-w-6xl mx-auto w-full px-4 md:px-8 pt-3 flex flex-wrap items-center justify-center gap-2">
-          <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-wider">Synced GitHub Repos:</span>
-          {repos.slice(0, 5).map((r) => (
+          <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-wider">Inspected Repos:</span>
+          {repos.slice(0, 4).map((r) => (
             <span
               key={r.name}
-              className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-foreground/80"
+              className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-foreground/85"
             >
-              {r.name} {r.language ? `(${r.language})` : ""}
+              {r.name}{" "}
+              {r.detectedStack && r.detectedStack.length > 0
+                ? `[${r.detectedStack.slice(0, 3).join(", ")}]`
+                : r.language
+                ? `(${r.language})`
+                : ""}
             </span>
           ))}
         </div>
       )}
 
-      <main className="z-10 flex-1 flex flex-col lg:flex-row items-center justify-center gap-10 lg:gap-16 max-w-6xl mx-auto w-full px-4 md:px-6 py-6">
-        <div className="flex flex-col items-center gap-5 flex-1 max-w-md w-full">
+      <main className="z-10 flex-1 flex flex-col lg:flex-row items-center justify-center gap-8 lg:gap-14 max-w-6xl mx-auto w-full px-4 md:px-6 py-5">
+        <div className="flex flex-col items-center gap-4 flex-1 max-w-md w-full">
           <div className="text-center">
             <span className="text-xs font-semibold tracking-widest text-primary/80 font-display uppercase">
               INTERVIEW CONDUCTOR
@@ -460,18 +461,14 @@ export function Interview() {
             <h3 className="text-2xl font-black font-display text-white mt-1">AI Evaluator</h3>
           </div>
 
-          <div className="relative w-48 h-48 md:w-56 md:h-56 flex items-center justify-center">
+          <div className="relative w-40 h-40 md:w-48 md:h-48 flex items-center justify-center">
             <div
-              className="absolute inset-0 rounded-full border border-primary/20 bg-primary/5 transition-transform duration-100 ease-out"
-              style={{ transform: `scale(${1.0 + (aiVolume / 100) * 0.4})`, opacity: aiSpeaking ? 0.8 : 0.2 }}
+              className="absolute inset-0 rounded-full border border-primary/20 bg-primary/5 transition-transform duration-150"
+              style={{ transform: `scale(${aiSpeaking ? 1.15 : 1})`, opacity: aiSpeaking ? 0.8 : 0.2 }}
             />
             <div className="absolute inset-4 rounded-full border border-white/5 bg-card/60 backdrop-blur-xl flex items-center justify-center shadow-2xl">
-              <div className="absolute inset-4 rounded-full border border-dashed border-primary/30 animate-radar-scan" style={{ animationDuration: "12s" }} />
-              <div
-                className="w-24 h-24 rounded-full bg-gradient-to-tr from-primary via-primary/80 to-accent flex items-center justify-center transition-transform duration-75 shadow-[0_0_50px_rgba(99,102,241,0.4)]"
-                style={{ transform: `scale(${1.0 + (aiVolume / 100) * 0.2})` }}
-              >
-                <Cpu className="w-10 h-10 text-white" />
+              <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-primary via-primary/80 to-accent flex items-center justify-center shadow-[0_0_50px_rgba(99,102,241,0.4)]">
+                <Cpu className="w-9 h-9 text-white" />
               </div>
             </div>
           </div>
@@ -480,11 +477,11 @@ export function Interview() {
             {isProcessing ? (
               <div className="flex items-center gap-2 px-4 py-1 rounded-full bg-yellow-500/10 border border-yellow-500/30 text-xs font-bold uppercase tracking-widest text-yellow-400">
                 <div className="w-3.5 h-3.5 border-2 border-yellow-400 border-t-transparent rounded-full animate-spin" />
-                Evaluating & Thinking...
+                Analyzing & Preparing Question...
               </div>
             ) : aiSpeaking ? (
               <div className="flex items-center gap-2 px-4 py-1 rounded-full bg-primary/10 border border-primary/30 text-xs font-bold uppercase tracking-widest text-primary">
-                <Volume2 className="w-3.5 h-3.5 animate-bounce" />
+                <Volume2 className="w-3.5 h-3.5" />
                 AI Speaking
               </div>
             ) : (
@@ -507,23 +504,15 @@ export function Interview() {
           </div>
         </div>
 
-        <div className="hidden lg:flex flex-col items-center justify-center w-24 relative">
+        <div className="hidden lg:flex flex-col items-center justify-center w-20 relative">
           <span className="text-[10px] font-mono text-muted-foreground/40 uppercase tracking-widest mb-3">
-            {isRecording ? "Recording" : "Link"}
+            {isRecording ? "Live" : "Sync"}
           </span>
-          <div className="w-full h-[2px] bg-border relative overflow-hidden rounded-full">
-            <div
-              className="absolute h-full w-10 bg-gradient-to-r from-transparent via-primary to-transparent"
-              style={{
-                animation: "shimmer 1.5s infinite linear",
-                animationDuration: isRecording ? "0.5s" : "2s",
-              }}
-            />
-          </div>
-          <Activity className="w-5 h-5 text-muted-foreground/30 mt-3 animate-pulse" />
+          <div className="w-full h-[2px] bg-border rounded-full" />
+          <Activity className="w-5 h-5 text-muted-foreground/30 mt-3" />
         </div>
 
-        <div className="flex flex-col items-center gap-5 flex-1 max-w-md w-full">
+        <div className="flex flex-col items-center gap-4 flex-1 max-w-md w-full">
           <div className="text-center">
             <span className="text-xs font-semibold tracking-widest text-accent/80 font-display uppercase">
               CANDIDATE RESPONSE
@@ -531,28 +520,24 @@ export function Interview() {
             <h3 className="text-2xl font-black font-display text-white mt-1">You (Candidate)</h3>
           </div>
 
-          <div className="relative w-48 h-48 md:w-56 md:h-56 flex items-center justify-center">
+          <div className="relative w-40 h-40 md:w-48 md:h-48 flex items-center justify-center">
             <div
+              ref={userOrbRef}
               className="absolute inset-0 rounded-full border border-accent/20 bg-accent/5 transition-transform duration-100 ease-out"
-              style={{ transform: `scale(${1.0 + (userVolume / 100) * 0.4})`, opacity: userSpeaking ? 0.8 : 0.2 }}
+              style={{ opacity: userSpeaking ? 0.8 : 0.25 }}
             />
             <div className="absolute inset-4 rounded-full border border-white/5 bg-card/60 backdrop-blur-xl flex items-center justify-center shadow-2xl">
-              <div className="flex items-center justify-center gap-2 h-16 w-32 relative z-10">
-                {BAR_WEIGHTS.map((weight, i) => {
-                  const heightPx = userSpeaking
-                    ? Math.max(10, Math.round(52 * ((userVolume / 100) * 0.9 + 0.2) * weight))
-                    : 8;
-                  return (
-                    <div
-                      key={i}
-                      className="w-2.5 bg-gradient-to-t from-accent/50 to-accent rounded-full transition-all duration-100 ease-out"
-                      style={{
-                        height: `${heightPx}px`,
-                        opacity: userSpeaking ? 0.95 : 0.35,
-                      }}
-                    />
-                  );
-                })}
+              <div className="flex items-center justify-center gap-2 h-16 w-28 relative z-10">
+                {BAR_WEIGHTS.map((_, i) => (
+                  <div
+                    key={i}
+                    ref={(el) => {
+                      barRefs.current[i] = el;
+                    }}
+                    className="w-2.5 bg-gradient-to-t from-accent/50 to-accent rounded-full transition-all duration-100 ease-out"
+                    style={{ height: "8px", opacity: 0.35 }}
+                  />
+                ))}
               </div>
             </div>
           </div>
@@ -563,9 +548,9 @@ export function Interview() {
             </div>
           )}
 
-          {transcriptLog.length > 1 && (
-            <div className="w-full max-h-40 overflow-y-auto px-3 py-2.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2 text-xs">
-              {transcriptLog.slice(-4).map((t, idx) => (
+          {transcriptLog.length > 0 && (
+            <div className="w-full max-h-44 overflow-y-auto px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2 text-xs">
+              {transcriptLog.slice(-6).map((t, idx) => (
                 <div key={idx} className={t.role === "Assistant" ? "text-muted-foreground" : "text-accent"}>
                   <span className="font-bold uppercase mr-1.5">{t.role === "Assistant" ? "AI:" : "You:"}</span>
                   <span>{t.content}</span>
@@ -580,11 +565,13 @@ export function Interview() {
         {showTextInput && (
           <form onSubmit={handleTextSubmit} className="max-w-4xl mx-auto flex gap-2">
             <input
+              id="candidate-answer-input"
+              name="answer"
               type="text"
               value={typedAnswer}
               onChange={(e) => setTypedAnswer(e.target.value)}
               disabled={isProcessing || isEnding}
-              placeholder="Type your technical answer (works even without a microphone)..."
+              placeholder="Type your detailed technical answer (architecture, trade-offs, DB, edge cases)..."
               className="flex-1 h-11 px-4 rounded-xl bg-white/5 border border-white/15 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
             />
             <Button
@@ -601,10 +588,10 @@ export function Interview() {
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground text-center sm:text-left">
             {isRecording
-              ? "Recording voice... Click the red square to submit your answer."
+              ? "Recording voice... Click the red square when done answering."
               : micAvailable === false
-              ? "No microphone detected — submit technical answers using the text box above."
-              : "Click Mic to speak your answer, or toggle Type Answer."}
+              ? "No microphone active — submit detailed technical answers above."
+              : "Use the mic button to speak, or type directly above."}
           </p>
 
           <div className="flex items-center gap-3">
@@ -614,14 +601,14 @@ export function Interview() {
               className="px-3.5 h-11 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Keyboard className="w-4 h-4" />
-              {showTextInput ? "Hide Text Box" : "Type Answer"}
+              {showTextInput ? "Hide Text" : "Show Text"}
             </button>
 
             <button
               type="button"
               onClick={toggleRecording}
               disabled={isProcessing || isEnding}
-              title={isRecording ? "Stop & Submit Answer" : "Record Voice Answer"}
+              aria-label={isRecording ? "Stop and submit voice answer" : "Record voice answer"}
               className={`w-14 h-14 rounded-full flex items-center justify-center transition-all duration-200 border-2 ${
                 isRecording
                   ? "bg-red-500 border-red-400 text-white scale-110 shadow-[0_0_30px_rgba(239,68,68,0.5)] cursor-pointer"
@@ -650,13 +637,6 @@ export function Interview() {
           </div>
         </div>
       </footer>
-
-      <style>{`
-        @keyframes shimmer {
-          0% { left: -50px; }
-          100% { left: 150px; }
-        }
-      `}</style>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { generateChatText } from "./ai";
+import { generateChatText, type AIKeyOverrides, type SessionContext } from "./ai";
 
 export interface EvaluationMessage {
   type: "Assistant" | "User";
@@ -13,29 +13,10 @@ export interface EvaluationResult {
 }
 
 const TECHNICAL_TERMS = [
-  "api",
-  "database",
-  "sql",
-  "postgres",
-  "redis",
-  "cache",
-  "async",
-  "queue",
-  "latency",
-  "scale",
-  "auth",
-  "jwt",
-  "docker",
-  "test",
-  "index",
-  "timeout",
-  "retry",
-  "schema",
-  "microservice",
-  "websocket",
-  "webrtc",
-  "vector",
-  "llm",
+  "api", "database", "sql", "postgres", "redis", "cache", "async", "queue",
+  "latency", "scale", "auth", "jwt", "docker", "test", "index", "timeout",
+  "retry", "schema", "microservice", "websocket", "webrtc", "vector", "llm",
+  "sharding", "transaction", "acid", "consistency", "rate limit", "throughput",
 ];
 
 function deterministicFallbackEvaluation(userMessages: EvaluationMessage[]): EvaluationResult {
@@ -53,23 +34,27 @@ function deterministicFallbackEvaluation(userMessages: EvaluationMessage[]): Eva
   const matchedTerms = TECHNICAL_TERMS.filter((term) => combined.toLowerCase().includes(term));
 
   const turnBonus = Math.min(3, userMessages.length * 1.1);
-  const depthBonus = Math.min(4, words.length / 22);
+  const depthBonus = Math.min(4, words.length / 24);
   const conceptBonus = Math.min(3, matchedTerms.length * 0.75);
   const computedScore = Math.max(2, Math.min(9, Math.round(turnBonus + depthBonus + conceptBonus)));
 
   const topicNote =
     matchedTerms.length > 0
-      ? `Key technical concepts discussed: ${matchedTerms.slice(0, 6).join(", ")}.`
-      : "Consider anchoring future answers with more explicit architecture details (database indexing, caching, failure modes, and latency trade-offs).";
+      ? `Concrete technical areas addressed: ${matchedTerms.slice(0, 7).join(", ")}.`
+      : "Answers remained fairly high-level; strengthen future responses with concrete database, caching, and failure-recovery details.";
 
   return {
     score: computedScore,
-    feedback: `Completed ${userMessages.length} technical response(s) totaling ${words.length} words. ${topicNote} To push higher, walk step-by-step through concrete bottlenecks, edge-case recovery, and measurable system metrics.`,
+    feedback: `Completed ${userMessages.length} technical response(s) totaling ${words.length} words. ${topicNote} Next step: practice walking step-by-step through edge-case failures, quantitative latency/cost metrics, and alternative designs you rejected.`,
     provider: "Deterministic Rubric",
   };
 }
 
-export async function calculateResult(messages: EvaluationMessage[]): Promise<EvaluationResult> {
+export async function calculateResult(
+  messages: EvaluationMessage[],
+  ctx?: SessionContext,
+  keyOverrides?: AIKeyOverrides
+): Promise<EvaluationResult> {
   const userMessages = messages.filter(
     (m) => m.type === "User" && m.message.trim() && m.message.trim() !== "(Candidate Voice Response)"
   );
@@ -88,16 +73,23 @@ export async function calculateResult(messages: EvaluationMessage[]): Promise<Ev
     .join("\n\n");
 
   const systemInstruction =
-    "You are an objective Principal Software Engineer evaluating a technical interview transcript. " +
-    "Grade strictly on evidence in the Candidate's actual answers: technical depth, trade-off reasoning, system design clarity, and honesty. " +
-    'Return ONLY valid JSON: {"score": <integer 1-10>, "feedback": "<3-4 sentence concrete critique citing what the candidate explained well and specific technical gaps to improve>"}.';
+    "You are an objective Principal Software Engineer grading a technical interview transcript. " +
+    "Grade strictly on evidence in the Candidate's actual answers: architectural depth, correctness, trade-off reasoning, and honesty. Do NOT flatter weak or terse answers. " +
+    'Return ONLY valid JSON: {"score": <integer 1-10>, "feedback": "<3-4 sentence concrete evaluation citing specific strengths from the candidate answers and concrete technical gaps to fix>"}.';
 
-  const userPrompt = `Interview Transcript:\n${formattedTranscript}`;
+  const contextBanner = ctx
+    ? `Track: ${ctx.track} | Difficulty: ${ctx.difficulty}\n${ctx.customContext ? `Role Brief: ${ctx.customContext.slice(0, 500)}\n` : ""}`
+    : "";
 
-  const aiReply = await generateChatText(systemInstruction, userPrompt, {
-    maxTokens: 450,
-    temperature: 0.2,
-  });
+  const aiReply = await generateChatText(
+    systemInstruction,
+    `${contextBanner}Interview Transcript:\n${formattedTranscript}`,
+    {
+      maxTokens: 450,
+      temperature: 0.2,
+      keyOverrides,
+    }
+  );
 
   if (aiReply) {
     try {

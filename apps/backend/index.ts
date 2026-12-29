@@ -9,8 +9,9 @@ import {
   generateInterviewOpening,
   generateInterviewTurn,
   getConfiguredAIProviders,
-  parseGitHubMetadata,
+  parseSessionContext,
   transcribeAudioBuffer,
+  type AIKeyOverrides,
 } from "./ai";
 
 const TOTAL_QUESTIONS = 4;
@@ -20,10 +21,16 @@ app.use(cors());
 app.use(express.json({ limit: "50mb" }));
 app.use(express.raw({ type: "multipart/form-data", limit: "50mb" }));
 
-// Prevent duplicate concurrent evaluations when Result page polls every few seconds
 const inFlightEvaluations = new Map<string, Promise<void>>();
 
-// Helper to parse multipart/form-data safely
+function readKeyOverrides(req: express.Request): AIKeyOverrides {
+  return {
+    groqKey: typeof req.headers["x-groq-key"] === "string" ? req.headers["x-groq-key"] : undefined,
+    geminiKey: typeof req.headers["x-gemini-key"] === "string" ? req.headers["x-gemini-key"] : undefined,
+    openrouterKey: typeof req.headers["x-openrouter-key"] === "string" ? req.headers["x-openrouter-key"] : undefined,
+  };
+}
+
 export function parseMultipartFormData(
   buffer: Buffer,
   contentType: string
@@ -40,7 +47,6 @@ export function parseMultipartFormData(
   }
 
   const delimiter = Buffer.from(`--${boundary}`);
-
   let start = 0;
   while (start < buffer.length) {
     const boundaryIndex = buffer.indexOf(delimiter, start);
@@ -87,7 +93,7 @@ export function parseMultipartFormData(
   return { fields, files };
 }
 
-async function runSingleFlightEvaluation(interviewId: string): Promise<void> {
+async function runSingleFlightEvaluation(interviewId: string, keyOverrides?: AIKeyOverrides): Promise<void> {
   const existing = inFlightEvaluations.get(interviewId);
   if (existing) return existing;
 
@@ -99,7 +105,8 @@ async function runSingleFlightEvaluation(interviewId: string): Promise<void> {
       });
       if (!interview || interview.status === "Done") return;
 
-      const result = await calculateResult(interview.conversations);
+      const ctx = parseSessionContext(interview.githubMetadata);
+      const result = await calculateResult(interview.conversations, ctx, keyOverrides);
       await prisma.interview.update({
         where: { id: interviewId },
         data: {
@@ -117,20 +124,24 @@ async function runSingleFlightEvaluation(interviewId: string): Promise<void> {
   return task;
 }
 
-app.get("/health", (_req, res) => {
+app.get("/health", (req, res) => {
+  const overrides = readKeyOverrides(req);
   res.json({
     status: "ok",
-    providers: getConfiguredAIProviders(),
-    sttReady: Boolean(process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()),
+    version: "2.1.0",
+    providers: getConfiguredAIProviders(overrides),
+    sttReady: Boolean((overrides.groqKey || process.env.GROQ_API_KEY || overrides.geminiKey || process.env.GEMINI_API_KEY || "").trim()),
     timestamp: new Date().toISOString(),
   });
 });
 
-app.get("/api/v1/health", (_req, res) => {
+app.get("/api/v1/health", (req, res) => {
+  const overrides = readKeyOverrides(req);
   res.json({
     status: "ok",
-    providers: getConfiguredAIProviders(),
-    sttReady: Boolean(process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()),
+    version: "2.1.0",
+    providers: getConfiguredAIProviders(overrides),
+    sttReady: Boolean((overrides.groqKey || process.env.GROQ_API_KEY || overrides.geminiKey || process.env.GEMINI_API_KEY || "").trim()),
   });
 });
 
@@ -148,10 +159,14 @@ app.post("/api/v1/pre-interview", async (req, res) => {
   }
 
   try {
-    const githubRepos = await scrapegithub(githubUsername);
+    const { repos, bio } = await scrapegithub(githubUsername);
     const metadataPayload = {
       username: githubUsername,
-      repos: githubRepos,
+      bio,
+      track: parsed.data.track,
+      difficulty: parsed.data.difficulty,
+      customContext: parsed.data.customContext,
+      repos,
     };
 
     const interview = await prisma.interview.create({
@@ -164,7 +179,9 @@ app.post("/api/v1/pre-interview", async (req, res) => {
     res.json({
       id: interview.id,
       username: githubUsername,
-      repos: githubRepos,
+      track: parsed.data.track,
+      difficulty: parsed.data.difficulty,
+      repos,
     });
   } catch (err: any) {
     if (err instanceof GitHubUserNotFoundError) {
@@ -177,6 +194,7 @@ app.post("/api/v1/pre-interview", async (req, res) => {
 });
 
 app.post("/api/v1/session/:interviewId", async (req, res) => {
+  const keyOverrides = readKeyOverrides(req);
   try {
     let audioBuffer: Buffer | null = null;
     let audioMimeType = "audio/webm";
@@ -218,25 +236,17 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
       return;
     }
 
-    const repos = parseGitHubMetadata(interview.githubMetadata);
-    let githubUsername = "";
-    try {
-      const metaObj = typeof interview.githubMetadata === "string" ? JSON.parse(interview.githubMetadata) : interview.githubMetadata;
-      if (metaObj && !Array.isArray(metaObj) && typeof metaObj.username === "string") {
-        githubUsername = metaObj.username;
-      }
-    } catch {
-      githubUsername = "";
-    }
+    const ctx = parseSessionContext(interview.githubMetadata);
 
-    // Return existing greeting if client re-requests initial on an already started session
     if (isInitialRequest && interview.conversations.length > 0) {
       const firstAssistant = interview.conversations.find((m: any) => m.type === "Assistant");
       const userCount = interview.conversations.filter((m: any) => m.type === "User").length;
       res.json({
         text: firstAssistant?.message || "Welcome back to your interview.",
-        repos,
-        username: githubUsername,
+        repos: ctx.repos,
+        username: ctx.username,
+        track: ctx.track,
+        difficulty: ctx.difficulty,
         turnCount: userCount,
         totalQuestions: TOTAL_QUESTIONS,
         isComplete: interview.status === "Done" || userCount >= TOTAL_QUESTIONS,
@@ -244,9 +254,8 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
       return;
     }
 
-    // Handle initial opening turn
     if (isInitialRequest || (!audioBuffer && !browserTranscript && interview.conversations.length === 0)) {
-      const opening = await generateInterviewOpening(repos);
+      const opening = await generateInterviewOpening(ctx, keyOverrides);
 
       await prisma.message.create({
         data: {
@@ -267,8 +276,10 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
         text: opening.text,
         provider: opening.provider,
         model: opening.model,
-        repos,
-        username: githubUsername,
+        repos: ctx.repos,
+        username: ctx.username,
+        track: ctx.track,
+        difficulty: ctx.difficulty,
         turnCount: 0,
         totalQuestions: TOTAL_QUESTIONS,
         isComplete: false,
@@ -288,11 +299,16 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
       });
     }
 
-    const { transcript, sttProvider } = await transcribeAudioBuffer(audioBuffer, audioMimeType, browserTranscript);
+    const { transcript, sttProvider } = await transcribeAudioBuffer(
+      audioBuffer,
+      audioMimeType,
+      browserTranscript,
+      keyOverrides
+    );
 
     if (!transcript) {
       res.status(422).json({
-        error: "Could not detect clear speech in your recording. Please try speaking closer to the mic or switch to Type Answer.",
+        error: "Could not detect clear speech in your recording. Speak closer to the mic or type your answer directly.",
       });
       return;
     }
@@ -301,13 +317,14 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
     const answerCount = previousUserCount + 1;
 
     const turnResult = await generateInterviewTurn({
-      repos,
+      ctx,
       history: interview.conversations.map((m: any) => ({
         type: m.type,
         message: m.message,
       })),
       latestAnswer: transcript,
       answerCount,
+      keyOverrides,
     });
 
     await prisma.message.create({
@@ -360,7 +377,7 @@ app.post("/api/v1/session/user/response/:interviewId", async (req, res) => {
 
 app.post("/api/v1/result/:interviewId/evaluate", async (req, res) => {
   try {
-    await runSingleFlightEvaluation(req.params.interviewId);
+    await runSingleFlightEvaluation(req.params.interviewId, readKeyOverrides(req));
     const updated = await prisma.interview.findFirst({
       where: { id: req.params.interviewId },
       include: { conversations: { orderBy: { createdAt: "asc" } } },
@@ -369,10 +386,13 @@ app.post("/api/v1/result/:interviewId/evaluate", async (req, res) => {
       res.status(404).json({ message: "Interview not found" });
       return;
     }
+    const ctx = parseSessionContext(updated.githubMetadata);
     res.json({
       score: updated.score,
       feedback: updated.feedback,
-      repos: parseGitHubMetadata(updated.githubMetadata),
+      repos: ctx.repos,
+      track: ctx.track,
+      difficulty: ctx.difficulty,
       transcript: updated.conversations.map((c: any) => ({
         type: c.type,
         content: c.message,
@@ -399,17 +419,20 @@ app.get("/api/v1/result/:interviewId", async (req, res) => {
     }
 
     if (interview.status !== "Done") {
-      await runSingleFlightEvaluation(req.params.interviewId);
+      await runSingleFlightEvaluation(req.params.interviewId, readKeyOverrides(req));
       interview = await prisma.interview.findFirst({
         where: { id: req.params.interviewId },
         include: { conversations: { orderBy: { createdAt: "asc" } } },
       });
     }
 
+    const ctx = parseSessionContext(interview?.githubMetadata);
     res.json({
       score: interview?.score ?? 0,
       feedback: interview?.feedback ?? "",
-      repos: parseGitHubMetadata(interview?.githubMetadata),
+      repos: ctx.repos,
+      track: ctx.track,
+      difficulty: ctx.difficulty,
       transcript:
         interview?.conversations.map((c: any) => ({
           type: c.type,
