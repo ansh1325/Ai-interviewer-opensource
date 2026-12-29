@@ -58,23 +58,21 @@ flowchart TD
 
 ## ⚡ Core Engineering Highlights
 
-### 1. Direct Multimodal Audio Ingestion
-* Captures user responses in compressed WebM format using the native `MediaRecorder` API.
-* Bypasses intermediate transcription latency by transmitting audio payloads directly via Gemini's multimodal `inlineData` structure.
-* Maintains alternating `user` and `model` role contexts across multiple interview turns so questions naturally adapt to candidate answers.
+### 1. Low-Latency Voice STT & Multi-Modal Fallback
+* Captures candidate speech in WebM/Opus using `MediaRecorder` alongside live browser Web Speech captions and a seamless **Type Answer** fallback (so sessions work even without a microphone).
+* Transcribes real spoken answers via **Groq Whisper (`whisper-large-v3-turbo`)** with Gemini multimodal audio fallback and stores actual candidate transcripts in PostgreSQL—so follow-up questions and rubric evaluations reflect what the candidate truly said.
 
 ### 2. Context-Aware GitHub Profile Scraper
-* Parses the candidate's GitHub username from provided profile links.
-* Automatically crawls public repositories, primary languages, commit activity, and repository topics.
-* Injects real candidate project context into the interview system prompt so the AI asks deep, project-specific technical questions rather than generic trivia.
+* Accepts either a full GitHub URL or plain username (`ansh1325`), ranks non-fork public repositories by stars and recent pushes, and catches invalid `404` usernames cleanly.
+* Injects real repository names, languages, stars, topics, and descriptions into prompts so technical questions stay grounded in actual candidate codebases.
 
 ### 3. Native Web Audio API RMS Visualizer
 * Computes real-time Root Mean Square (RMS) volume levels from browser media streams using an `AudioContext` and `AnalyserNode`.
-* Feeds continuous volume percentages directly into reactive CSS variables to render smooth, glassmorphic waveform animations at 60 FPS with zero external canvas dependencies.
+* Feeds continuous volume percentages into smooth waveform animations with clean unmount/stream cleanup.
 
-### 4. Resilient Fallback Cascade
-* Implements a tiered fallback strategy across Google GenAI models (`gemini-2.0-flash` ➔ `gemini-1.5-flash` ➔ `gemini-1.5-8b`).
-* Gracefully degrades to predetermined conversational anchors in the event of unexpected network drops or rate limits, preventing session crashes mid-interview.
+### 4. Multi-Provider AI Cascade & Single-Flight Evaluation
+* Cascades conversation turns and rubric scoring across **Groq (`llama-3.3-70b-versatile`) → Google Gemini (`gemini-2.5-flash`) → OpenRouter (`openrouter/free`) → Repo-Aware Deterministic Fallback** so free-tier quota limits never break an active interview.
+* Uses single-flight atomic evaluation locks on `/api/v1/result/:interviewId` and enforces an honest `0/10` guard when no candidate responses were submitted.
 
 ---
 

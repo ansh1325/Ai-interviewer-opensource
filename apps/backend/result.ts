@@ -1,82 +1,122 @@
-import { z } from "zod";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { generateChatText } from "./ai";
 
-let genAIClient: GoogleGenerativeAI | null = null;
-try {
-  if (process.env.GEMINI_API_KEY) {
-    genAIClient = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-  }
-} catch (err) {
-  console.warn("Failed to initialize Google GenAI client in result.ts:", err);
+export interface EvaluationMessage {
+  type: "Assistant" | "User";
+  message: string;
+  createdAt?: Date;
 }
 
-const outputSchema = z.object({
-  feedback: z.string(),
-  score: z.number(),
-});
-
-const RESULT_PROMPT = `You are an expert evaluator. Your job is to evaluate candidates on their technical interview. Give them a score out of 10 and provide constructive feedback about their interview answers.
-Please return only a JSON object matching this schema:
-{
-  "feedback": "Detailed feedback string",
-  "score": 8
+export interface EvaluationResult {
+  feedback: string;
+  score: number;
+  provider?: string;
 }
-DO NOT RETURN ANY OTHER TEXT.
-Candidate Interview Transcript:
-{{USER_TRANSCRIPT}}`;
 
-export async function calculateResult(
-  messages: { type: "Assistant" | "User"; message: string; createdAt: Date }[]
-): Promise<{ feedback: string; score: number }> {
-  const models = [
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
-    "gemini-2.0-flash-lite",
-    "gemini-1.5-flash-8b",
-  ];
+const TECHNICAL_TERMS = [
+  "api",
+  "database",
+  "sql",
+  "postgres",
+  "redis",
+  "cache",
+  "async",
+  "queue",
+  "latency",
+  "scale",
+  "auth",
+  "jwt",
+  "docker",
+  "test",
+  "index",
+  "timeout",
+  "retry",
+  "schema",
+  "microservice",
+  "websocket",
+  "webrtc",
+  "vector",
+  "llm",
+];
 
-  if (!genAIClient) {
+function deterministicFallbackEvaluation(userMessages: EvaluationMessage[]): EvaluationResult {
+  if (userMessages.length === 0) {
     return {
-      score: 7,
-      feedback: "Good technical responses during the interview.",
+      score: 0,
+      feedback:
+        "No candidate responses were recorded in this session. Record a voice response or submit a typed answer before ending the session to generate a technical evaluation.",
+      provider: "Deterministic Guard",
     };
   }
 
-  for (const modelName of models) {
+  const combined = userMessages.map((m) => m.message.trim()).join(" ");
+  const words = combined.split(/\s+/).filter(Boolean);
+  const matchedTerms = TECHNICAL_TERMS.filter((term) => combined.toLowerCase().includes(term));
+
+  const turnBonus = Math.min(3, userMessages.length * 1.1);
+  const depthBonus = Math.min(4, words.length / 22);
+  const conceptBonus = Math.min(3, matchedTerms.length * 0.75);
+  const computedScore = Math.max(2, Math.min(9, Math.round(turnBonus + depthBonus + conceptBonus)));
+
+  const topicNote =
+    matchedTerms.length > 0
+      ? `Key technical concepts discussed: ${matchedTerms.slice(0, 6).join(", ")}.`
+      : "Consider anchoring future answers with more explicit architecture details (database indexing, caching, failure modes, and latency trade-offs).";
+
+  return {
+    score: computedScore,
+    feedback: `Completed ${userMessages.length} technical response(s) totaling ${words.length} words. ${topicNote} To push higher, walk step-by-step through concrete bottlenecks, edge-case recovery, and measurable system metrics.`,
+    provider: "Deterministic Rubric",
+  };
+}
+
+export async function calculateResult(messages: EvaluationMessage[]): Promise<EvaluationResult> {
+  const userMessages = messages.filter(
+    (m) => m.type === "User" && m.message.trim() && m.message.trim() !== "(Candidate Voice Response)"
+  );
+
+  if (userMessages.length === 0) {
+    return {
+      score: 0,
+      feedback:
+        "No candidate answers were captured in this session yet (0 completed turns). Answer at least one technical question via voice or text to receive an evaluation score.",
+      provider: "Validation",
+    };
+  }
+
+  const formattedTranscript = messages
+    .map((m) => `${m.type === "Assistant" ? "Interviewer" : "Candidate"}: ${m.message}`)
+    .join("\n\n");
+
+  const systemInstruction =
+    "You are an objective Principal Software Engineer evaluating a technical interview transcript. " +
+    "Grade strictly on evidence in the Candidate's actual answers: technical depth, trade-off reasoning, system design clarity, and honesty. " +
+    'Return ONLY valid JSON: {"score": <integer 1-10>, "feedback": "<3-4 sentence concrete critique citing what the candidate explained well and specific technical gaps to improve>"}.';
+
+  const userPrompt = `Interview Transcript:\n${formattedTranscript}`;
+
+  const aiReply = await generateChatText(systemInstruction, userPrompt, {
+    maxTokens: 450,
+    temperature: 0.2,
+  });
+
+  if (aiReply) {
     try {
-      const model = genAIClient.getGenerativeModel({
-        model: modelName,
-        generationConfig: {
-          maxOutputTokens: 1024,
-          temperature: 0.3,
-        },
-      });
-
-      const result = await model.generateContent({
-        contents: [{
-          role: "user",
-          parts: [{ text: RESULT_PROMPT.replace(`{{USER_TRANSCRIPT}}`, JSON.stringify(messages)) }],
-        }],
-      });
-      const response = result.response;
-      const text = response.text();
-
-      if (text) {
-        const cleaned = text.replace(/```json/gi, "").replace(/```/g, "").trim();
-        const parsed = JSON.parse(cleaned);
-        return {
-          feedback: typeof parsed.feedback === "string" ? parsed.feedback : "Good interview performance.",
-          score: typeof parsed.score === "number" ? parsed.score : 7,
-        };
-      }
+      const cleaned = aiReply.text.replace(/```json/gi, "").replace(/```/g, "").trim();
+      const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+      const numericScore = Number(parsed.score);
+      const score = Number.isFinite(numericScore)
+        ? Math.max(1, Math.min(10, Math.round(numericScore)))
+        : 6;
+      const feedback =
+        typeof parsed.feedback === "string" && parsed.feedback.trim().length > 10
+          ? parsed.feedback.trim()
+          : deterministicFallbackEvaluation(userMessages).feedback;
+      return { score, feedback, provider: `${aiReply.provider} (${aiReply.model})` };
     } catch (err: any) {
-      console.warn(`Result model ${modelName} failed:`, err?.message || err);
+      console.warn("Result JSON parse failed, using deterministic rubric:", err?.message || err);
     }
   }
 
-  return {
-    score: 7,
-    feedback: "Good technical responses during the interview.",
-  };
+  return deterministicFallbackEvaluation(userMessages);
 }

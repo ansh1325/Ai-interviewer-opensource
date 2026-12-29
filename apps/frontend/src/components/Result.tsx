@@ -1,11 +1,12 @@
 import { BACKEND_URL } from "@/lib/config";
 import axios from "axios";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
-import { Award, MessageSquare, ChevronLeft, Calendar, FileText, CheckCircle, Clock, BarChart3, CornerDownRight } from "lucide-react";
+import { Award, MessageSquare, ChevronLeft, BarChart3, CornerDownRight, RefreshCw } from "lucide-react";
 
-interface Result {
-  transcript: { type: "User" | "Assistant", content: string, createdAt: Date }[];
+interface ResultData {
+  transcript: { type: "User" | "Assistant"; content: string; createdAt: string }[];
+  repos?: { name: string; language?: string; starCount?: number }[];
   score: number;
   feedback: string;
   status: "InProgress" | "Pre" | "Done";
@@ -14,105 +15,109 @@ interface Result {
 export function Result() {
   const { interviewId } = useParams();
   const navigate = useNavigate();
-  const [result, setresult] = useState<Result>({
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [result, setResult] = useState<ResultData>({
     score: 0,
-    feedback: '',
+    feedback: "",
     transcript: [],
-    status: "Pre"
+    repos: [],
+    status: "Pre",
   });
 
-  useEffect(() => {
-    axios.get(`${BACKEND_URL}/api/v1/result/${interviewId}`)
-      .then(response => {
-        setresult(response.data);
-      });
+  const fetchResult = useCallback(async () => {
+    if (!interviewId) return;
+    try {
+      setErrorMsg(null);
+      const response = await axios.get(`${BACKEND_URL}/api/v1/result/${interviewId}`, { timeout: 25000 });
+      setResult(response.data);
+      return response.data?.status;
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.message || "Failed to load evaluation report from backend.");
+      return "Error";
+    }
+  }, [interviewId]);
 
-    let intervalid = setInterval(() => {
-      axios.get(`${BACKEND_URL}/api/v1/result/${interviewId}`)
-        .then(response => {
-          setresult(response.data);
-          if (response.data.status === "Done") {
-            clearInterval(intervalid);
-          }
-        });
-    }, 5 * 1000);
+  useEffect(() => {
+    let active = true;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    fetchResult().then((status) => {
+      if (!active || status === "Done") return;
+      intervalId = setInterval(async () => {
+        const nextStatus = await fetchResult();
+        if (nextStatus === "Done" && intervalId) {
+          clearInterval(intervalId);
+        }
+      }, 4500);
+    });
 
     return () => {
-      clearInterval(intervalid);
+      active = false;
+      if (intervalId) clearInterval(intervalId);
     };
-  }, [interviewId]);
+  }, [fetchResult]);
 
   return (
     <div className="min-h-screen w-screen overflow-x-hidden bg-background text-foreground pb-20 font-sans selection:bg-primary/30">
-      {/* Sci-Fi Grid Overlay */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.01)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.01)_1px,transparent_1px)] bg-[size:4rem_4rem] pointer-events-none" />
-
-      {/* Decorative background glows */}
       <div className="absolute top-0 right-1/4 w-[500px] h-[500px] bg-primary/5 rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute bottom-10 left-1/4 w-[400px] h-[400px] bg-accent/5 rounded-full blur-[120px] pointer-events-none" />
 
-      {/* Header Area */}
       <header className="relative z-10 max-w-5xl mx-auto px-6 pt-10 pb-6 flex items-center justify-between">
         <button
           onClick={() => navigate("/")}
           className="flex items-center gap-2 text-sm font-semibold text-muted-foreground hover:text-foreground transition-colors group cursor-pointer"
         >
           <ChevronLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-          Back to Portal
+          New Interview
         </button>
 
         <div className="flex items-center gap-2 text-xs font-mono px-3 py-1 bg-white/5 border border-white/10 rounded-md text-muted-foreground">
-          Session ID: {interviewId?.slice(0, 12)}...
+          Session: {interviewId?.slice(0, 12)}...
         </div>
       </header>
 
-      <div className="relative z-10 max-w-4xl mx-auto px-6 space-y-12">
-        {/* Title */}
+      <div className="relative z-10 max-w-4xl mx-auto px-6 space-y-10">
         <div className="text-center space-y-3">
-          <h1 className="text-4xl md:text-5xl font-black font-display tracking-tight bg-gradient-to-r from-foreground via-foreground/90 to-muted-foreground bg-clip-text text-transparent">
+          <h1 className="text-3xl md:text-5xl font-black font-display tracking-tight bg-gradient-to-r from-foreground via-foreground/90 to-muted-foreground bg-clip-text text-transparent">
             Interview Performance Report
           </h1>
-          <p className="text-muted-foreground text-sm font-sans tracking-wide">
-            Automated session summary, project mapping, and conversation timeline.
+          <p className="text-muted-foreground text-sm tracking-wide">
+            Rubric evaluation based strictly on your captured responses and repository context.
           </p>
         </div>
 
-        {result.status !== "Done" ? (
-          /* LOADING / WAITING STATE */
+        {errorMsg ? (
+          <div className="flex flex-col items-center justify-center py-16 px-6 space-y-4 bg-card border border-red-500/30 rounded-3xl text-center">
+            <p className="text-red-400 font-medium">{errorMsg}</p>
+            <button
+              onClick={fetchResult}
+              className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Retry Evaluation
+            </button>
+          </div>
+        ) : result.status !== "Done" ? (
           <div className="flex flex-col items-center justify-center py-24 space-y-8 bg-card border border-border rounded-3xl backdrop-blur-xl">
             <div className="relative w-20 h-20">
-              {/* Outer pulsing ring */}
               <div className="absolute inset-0 rounded-full border border-primary/20 bg-primary/5 animate-pulse" />
-              {/* Spinning indicators */}
               <div className="absolute inset-0 rounded-full border-t-2 border-primary animate-spin" />
               <div className="absolute inset-3 rounded-full border-b-2 border-accent animate-[spin_3s_linear_infinite_reverse]" />
             </div>
             <div className="text-center space-y-2 max-w-xs">
               <h3 className="font-display font-bold text-lg text-white">Synthesizing Feedback</h3>
-              <p className="text-sm text-muted-foreground font-sans animate-pulse">
-                {result.status === "InProgress" 
-                  ? "Evaluating transcription and projecting scores..." 
-                  : "Connecting to execution cluster..."}
+              <p className="text-sm text-muted-foreground animate-pulse">
+                Grading transcript depth and engineering clarity...
               </p>
             </div>
           </div>
         ) : (
-          /* REPORT DASHBOARD COMPONENT */
-          <div className="space-y-12 animate-in fade-in duration-75">
-            
-            {/* 1. Score & Feedback Summary Card */}
-            <div className="bg-card border border-border rounded-3xl p-8 md:p-10 backdrop-blur-2xl shadow-2xl relative overflow-hidden group">
-              <div className="absolute top-0 right-0 w-80 h-80 bg-primary/5 rounded-full blur-[80px] -mr-32 -mt-32 transition-opacity pointer-events-none" />
-              
-              <div className="flex flex-col md:flex-row gap-10 items-center md:items-start relative z-10">
-                
-                {/* Score Dial Wrapper */}
-                <div className="relative w-36 h-36 flex-shrink-0 flex items-center justify-center">
-                  {/* Concentric glowing outline */}
+          <div className="space-y-10">
+            <div className="bg-card border border-border rounded-3xl p-8 md:p-10 backdrop-blur-2xl shadow-2xl relative overflow-hidden">
+              <div className="flex flex-col md:flex-row gap-8 items-center md:items-start relative z-10">
+                <div className="relative w-32 h-32 md:w-36 md:h-36 flex-shrink-0 flex items-center justify-center">
                   <div className="absolute inset-0 rounded-full border border-primary/20 bg-primary/5 shadow-[0_0_40px_rgba(99,102,241,0.1)]" />
-                  <div className="absolute inset-2 rounded-full border border-dashed border-accent/20 animate-radar-scan" style={{ animationDuration: '20s' }} />
-                  
-                  {/* Center metrics display */}
                   <div className="flex flex-col items-center justify-center">
                     <span className="text-5xl font-black font-display text-white tracking-tighter">
                       {result.score}
@@ -122,8 +127,7 @@ export function Result() {
                     </span>
                   </div>
                 </div>
-                
-                {/* AI Review Content */}
+
                 <div className="flex-1 space-y-4 text-center md:text-left">
                   <div className="flex items-center justify-center md:justify-start gap-2.5">
                     <Award className="w-5 h-5 text-primary" />
@@ -131,20 +135,31 @@ export function Result() {
                       Evaluation & Verdict
                     </h3>
                   </div>
-                  <p className="text-muted-foreground leading-relaxed text-base md:text-lg font-sans">
+                  <p className="text-muted-foreground leading-relaxed text-base md:text-lg">
                     {result.feedback}
                   </p>
+                  {result.repos && result.repos.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-2 justify-center md:justify-start">
+                      {result.repos.slice(0, 5).map((r) => (
+                        <span
+                          key={r.name}
+                          className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-muted-foreground"
+                        >
+                          {r.name} {r.language ? `· ${r.language}` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* 2. Transcript Timeline */}
             <div className="space-y-6">
               <div className="flex items-center justify-between border-b border-border pb-4">
                 <div className="flex items-center gap-3">
                   <MessageSquare className="w-5 h-5 text-accent" />
                   <h3 className="text-xl font-bold font-display text-white tracking-wide uppercase">
-                    Session Log
+                    Session Transcript
                   </h3>
                 </div>
                 <span className="text-xs font-mono px-3 py-1 bg-white/5 border border-white/10 rounded-full text-muted-foreground">
@@ -153,43 +168,45 @@ export function Result() {
               </div>
 
               {result.transcript.length === 0 ? (
-                <div className="p-10 rounded-3xl bg-card border border-border text-center text-muted-foreground font-sans">
+                <div className="p-10 rounded-3xl bg-card border border-border text-center text-muted-foreground">
                   No conversation logs recorded in this session.
                 </div>
               ) : (
-                <div className="space-y-6">
+                <div className="space-y-5">
                   {result.transcript.map((msg, idx) => {
                     const isAI = msg.type === "Assistant";
                     return (
-                      <div 
+                      <div
                         key={idx}
                         className={`flex gap-4 max-w-3xl ${isAI ? "mr-auto flex-row" : "ml-auto flex-row-reverse"}`}
                       >
-                        {/* Avatar */}
-                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 shadow-md ${
-                          isAI 
-                            ? "bg-primary/20 border border-primary/30 text-primary" 
-                            : "bg-accent/20 border border-accent/30 text-accent"
-                        }`}>
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 shadow-md ${
+                            isAI
+                              ? "bg-primary/20 border border-primary/30 text-primary"
+                              : "bg-accent/20 border border-accent/30 text-accent"
+                          }`}
+                        >
                           {isAI ? <BarChart3 className="w-4 h-4" /> : <CornerDownRight className="w-4 h-4" />}
                         </div>
 
-                        {/* Bubble */}
-                        <div className={`p-5 rounded-2xl border text-sm md:text-base leading-relaxed ${
-                          isAI 
-                            ? "bg-card border-border/80 text-foreground rounded-tl-none shadow-[0_4px_20px_rgba(0,0,0,0.15)]" 
-                            : "bg-white/[0.02] border-white/[0.05] text-white/90 rounded-tr-none"
-                        }`}>
+                        <div
+                          className={`p-5 rounded-2xl border text-sm md:text-base leading-relaxed ${
+                            isAI
+                              ? "bg-card border-border/80 text-foreground rounded-tl-none shadow-[0_4px_20px_rgba(0,0,0,0.15)]"
+                              : "bg-white/[0.02] border-white/[0.05] text-white/90 rounded-tr-none"
+                          }`}
+                        >
                           <div className="flex items-center justify-between mb-2 gap-4">
-                            <span className={`text-[11px] font-bold font-display tracking-widest uppercase ${
-                              isAI ? "text-primary" : "text-accent"
-                            }`}>
-                              {isAI ? "AI Evaluator" : "You"}
+                            <span
+                              className={`text-[11px] font-bold font-display tracking-widest uppercase ${
+                                isAI ? "text-primary" : "text-accent"
+                              }`}
+                            >
+                              {isAI ? "AI Evaluator" : "Candidate"}
                             </span>
                           </div>
-                          <p className="font-sans leading-relaxed break-words whitespace-pre-wrap">
-                            {msg.content}
-                          </p>
+                          <p className="leading-relaxed break-words whitespace-pre-wrap">{msg.content}</p>
                         </div>
                       </div>
                     );
@@ -197,7 +214,6 @@ export function Result() {
                 </div>
               )}
             </div>
-
           </div>
         )}
       </div>

@@ -1,67 +1,30 @@
 import "dotenv/config";
 import express from "express";
-import { PreInterviewBody } from "./types";
-import { scrapegithub } from "./scrapers/github";
 import cors from "cors";
+import { PreInterviewBody } from "./types";
+import { extractGitHubUsername, GitHubUserNotFoundError, scrapegithub } from "./scrapers/github";
 import { prisma } from "./db";
 import { calculateResult } from "./result";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import {
+  generateInterviewOpening,
+  generateInterviewTurn,
+  getConfiguredAIProviders,
+  parseGitHubMetadata,
+  transcribeAudioBuffer,
+} from "./ai";
 
-let genAIClient: GoogleGenerativeAI | null = null;
-try {
-  if (process.env.GEMINI_API_KEY) {
-    genAIClient = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-  }
-} catch (err) {
-  console.warn("Failed to initialize Google GenAI client:", err);
-}
+const TOTAL_QUESTIONS = 4;
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: "50mb" }));
 app.use(express.raw({ type: "multipart/form-data", limit: "50mb" }));
 
-async function callGemini(contents: any, fallbackText: string, maxTokens = 250): Promise<string> {
-  // Reliable prioritized model list with automatic fallbacks
-  const models = [
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
-    "gemini-2.0-flash-lite",
-    "gemini-1.5-flash-8b",
-  ];
-
-  if (!genAIClient) {
-    console.warn("No Gemini API client configured, using fallback text.");
-    return fallbackText;
-  }
-
-  for (const modelName of models) {
-    try {
-      const model = genAIClient.getGenerativeModel({
-        model: modelName,
-        generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: 0.7,
-        },
-      });
-
-      const result = await model.generateContent({ contents });
-      const response = result.response;
-      const text = response.text();
-      if (text && text.trim().length > 0) {
-        return text.replace(/[*#_`~]/g, "").trim();
-      }
-    } catch (err: any) {
-      console.warn(`Model ${modelName} failed/rate-limited, trying next model:`, err?.message || err);
-    }
-  }
-
-  return fallbackText;
-}
+// Prevent duplicate concurrent evaluations when Result page polls every few seconds
+const inFlightEvaluations = new Map<string, Promise<void>>();
 
 // Helper to parse multipart/form-data safely
-function parseMultipartFormData(
+export function parseMultipartFormData(
   buffer: Buffer,
   contentType: string
 ): { fields: Record<string, string>; files: Record<string, { filename?: string; mimeType?: string; data: Buffer }> } {
@@ -97,9 +60,9 @@ function parseMultipartFormData(
     const headerStr = partBuffer.subarray(0, headerEndIndex).toString("utf-8");
     let bodyBuffer = partBuffer.subarray(headerEndIndex + 4);
 
-    if (bodyBuffer.length >= 2 && bodyBuffer[bodyBuffer.length - 2] === 0x0D && bodyBuffer[bodyBuffer.length - 1] === 0x0A) {
+    if (bodyBuffer.length >= 2 && bodyBuffer[bodyBuffer.length - 2] === 0x0d && bodyBuffer[bodyBuffer.length - 1] === 0x0a) {
       bodyBuffer = bodyBuffer.subarray(0, bodyBuffer.length - 2);
-    } else if (bodyBuffer.length >= 1 && bodyBuffer[bodyBuffer.length - 1] === 0x0A) {
+    } else if (bodyBuffer.length >= 1 && bodyBuffer[bodyBuffer.length - 1] === 0x0a) {
       bodyBuffer = bodyBuffer.subarray(0, bodyBuffer.length - 1);
     }
 
@@ -124,33 +87,101 @@ function parseMultipartFormData(
   return { fields, files };
 }
 
+async function runSingleFlightEvaluation(interviewId: string): Promise<void> {
+  const existing = inFlightEvaluations.get(interviewId);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const interview = await prisma.interview.findFirst({
+        where: { id: interviewId },
+        include: { conversations: { orderBy: { createdAt: "asc" } } },
+      });
+      if (!interview || interview.status === "Done") return;
+
+      const result = await calculateResult(interview.conversations);
+      await prisma.interview.update({
+        where: { id: interviewId },
+        data: {
+          status: "Done",
+          feedback: result.feedback,
+          score: result.score,
+        },
+      });
+    } finally {
+      inFlightEvaluations.delete(interviewId);
+    }
+  })();
+
+  inFlightEvaluations.set(interviewId, task);
+  return task;
+}
+
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    providers: getConfiguredAIProviders(),
+    sttReady: Boolean(process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get("/api/v1/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    providers: getConfiguredAIProviders(),
+    sttReady: Boolean(process.env.GROQ_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()),
+  });
+});
+
 app.post("/api/v1/pre-interview", async (req, res) => {
-  const { success, data } = PreInterviewBody.safeParse(req.body);
-  if (!success) {
-    res.status(411).json({ message: "Incorrect Links" });
-    return;
-  }
-  const githubMatch = data.github.match(/github\.com\/([a-zA-Z0-9_-]+)/);
-  const githubUsername = githubMatch ? githubMatch[1] : null;
-  if (!githubUsername) {
-    res.status(400).json({ message: "Invalid GitHub URL provided" });
+  const parsed = PreInterviewBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ message: "Please provide a valid GitHub username or profile URL." });
     return;
   }
 
-  const githubdata = await scrapegithub(githubUsername);
-  const interview = await prisma.interview.create({
-    data: {
-      githubMetadata: JSON.stringify(githubdata),
-      status: "Pre",
-    },
-  });
-  res.json({ id: interview.id });
+  const githubUsername = extractGitHubUsername(parsed.data.github);
+  if (!githubUsername) {
+    res.status(400).json({ message: "Invalid GitHub username or URL. Example: ansh1325 or https://github.com/ansh1325" });
+    return;
+  }
+
+  try {
+    const githubRepos = await scrapegithub(githubUsername);
+    const metadataPayload = {
+      username: githubUsername,
+      repos: githubRepos,
+    };
+
+    const interview = await prisma.interview.create({
+      data: {
+        githubMetadata: JSON.stringify(metadataPayload),
+        status: "Pre",
+      },
+    });
+
+    res.json({
+      id: interview.id,
+      username: githubUsername,
+      repos: githubRepos,
+    });
+  } catch (err: any) {
+    if (err instanceof GitHubUserNotFoundError) {
+      res.status(404).json({ message: err.message });
+      return;
+    }
+    console.error("Pre-interview error:", err);
+    res.status(500).json({ message: "Failed to initialize interview session." });
+  }
 });
 
 app.post("/api/v1/session/:interviewId", async (req, res) => {
   try {
     let audioBuffer: Buffer | null = null;
+    let audioMimeType = "audio/webm";
     let isInitialRequest = false;
+    let browserTranscript = "";
 
     const contentType = req.headers["content-type"] || "";
 
@@ -158,67 +189,70 @@ app.post("/api/v1/session/:interviewId", async (req, res) => {
       const parsed = parseMultipartFormData(req.body, contentType);
       if (parsed.files.audio) {
         audioBuffer = parsed.files.audio.data;
+        audioMimeType = parsed.files.audio.mimeType || "audio/webm";
       }
-      if (parsed.fields.isInitial === "true") {
-        isInitialRequest = true;
+      if (parsed.fields.isInitial === "true") isInitialRequest = true;
+      if (parsed.fields.transcript || parsed.fields.text) {
+        browserTranscript = (parsed.fields.transcript || parsed.fields.text || "").trim();
       }
     } else if (req.body && typeof req.body === "object") {
       if (req.body.audio) {
         audioBuffer = Buffer.from(req.body.audio, "base64");
+        audioMimeType = req.body.mimeType || "audio/webm";
       }
-      if (req.body.isInitial) {
-        isInitialRequest = true;
+      if (req.body.isInitial) isInitialRequest = true;
+      if (typeof req.body.transcript === "string" && req.body.transcript.trim()) {
+        browserTranscript = req.body.transcript.trim();
+      } else if (typeof req.body.text === "string" && req.body.text.trim()) {
+        browserTranscript = req.body.text.trim();
       }
     }
 
     const interview = await prisma.interview.findFirst({
       where: { id: req.params.interviewId },
-      include: { conversations: true },
+      include: { conversations: { orderBy: { createdAt: "asc" } } },
     });
 
     if (!interview) {
-      res.status(404).json({ error: "Interview not found" });
+      res.status(404).json({ error: "Interview session not found" });
       return;
     }
 
-    // Handle initial greeting: AI introduces itself and asks Question 1
-    if (isInitialRequest || (!audioBuffer && interview.conversations.length === 0)) {
-      let parsedGithub: any = [];
-      try {
-        parsedGithub = typeof interview.githubMetadata === "string" ? JSON.parse(interview.githubMetadata) : interview.githubMetadata;
-      } catch {
-        parsedGithub = interview.githubMetadata || [];
+    const repos = parseGitHubMetadata(interview.githubMetadata);
+    let githubUsername = "";
+    try {
+      const metaObj = typeof interview.githubMetadata === "string" ? JSON.parse(interview.githubMetadata) : interview.githubMetadata;
+      if (metaObj && !Array.isArray(metaObj) && typeof metaObj.username === "string") {
+        githubUsername = metaObj.username;
       }
+    } catch {
+      githubUsername = "";
+    }
 
-      const projectNames = Array.isArray(parsedGithub) && parsedGithub.length > 0
-        ? parsedGithub.slice(0, 3).map((p: any) => p.name).join(", ")
-        : "software engineering projects";
+    // Return existing greeting if client re-requests initial on an already started session
+    if (isInitialRequest && interview.conversations.length > 0) {
+      const firstAssistant = interview.conversations.find((m: any) => m.type === "Assistant");
+      const userCount = interview.conversations.filter((m: any) => m.type === "User").length;
+      res.json({
+        text: firstAssistant?.message || "Welcome back to your interview.",
+        repos,
+        username: githubUsername,
+        turnCount: userCount,
+        totalQuestions: TOTAL_QUESTIONS,
+        isComplete: interview.status === "Done" || userCount >= TOTAL_QUESTIONS,
+      });
+      return;
+    }
 
-      const defaultOpening = `Hello! Welcome to your technical interview. I'm your AI interviewer. To get us started, could you walk me through the architecture of your main project and the key engineering decisions you made?`;
-
-      const openingPrompt = `You are an expert technical interviewer conducting a live software engineering interview. Speak in clear, natural conversational English.
-Candidate projects: ${projectNames}
-
-Instructions:
-1. Greet the candidate: "Hello! Welcome to your technical interview. I'm your AI interviewer."
-2. Briefly mention one of their projects or technical areas.
-3. Directly ask your first technical interview question about their project architecture, implementation, and how they handled data flow or scalability.
-4. IMPORTANT: Do NOT use markdown symbols, asterisks, bullet points, headers, or quotes. Your response MUST end with a clear technical question.`;
-
-      let assistantText = await callGemini(
-        [{ role: "user", parts: [{ text: openingPrompt }] }],
-        defaultOpening
-      );
-
-      if (!assistantText.includes("?")) {
-        assistantText += " To start, could you walk me through the architecture of your most recent project and how you structured the backend and database?";
-      }
+    // Handle initial opening turn
+    if (isInitialRequest || (!audioBuffer && !browserTranscript && interview.conversations.length === 0)) {
+      const opening = await generateInterviewOpening(repos);
 
       await prisma.message.create({
         data: {
           interviewId: req.params.interviewId,
           type: "Assistant",
-          message: assistantText,
+          message: opening.text,
         },
       });
 
@@ -229,12 +263,21 @@ Instructions:
         });
       }
 
-      res.json({ text: assistantText });
+      res.json({
+        text: opening.text,
+        provider: opening.provider,
+        model: opening.model,
+        repos,
+        username: githubUsername,
+        turnCount: 0,
+        totalQuestions: TOTAL_QUESTIONS,
+        isComplete: false,
+      });
       return;
     }
 
-    if (!audioBuffer || audioBuffer.length === 0) {
-      res.status(400).json({ error: "Missing audio field" });
+    if ((!audioBuffer || audioBuffer.length === 0) && !browserTranscript) {
+      res.status(400).json({ error: "Please speak or type your technical answer before submitting." });
       return;
     }
 
@@ -245,51 +288,33 @@ Instructions:
       });
     }
 
-    const conversationHistory = interview.conversations.map((m) => ({
-      role: m.type === "User" ? "user" : "model",
-      parts: [{ text: m.message }],
-    }));
+    const { transcript, sttProvider } = await transcribeAudioBuffer(audioBuffer, audioMimeType, browserTranscript);
 
-    const defaultFollowUp = `Thanks for explaining that. Could you dive deeper into how you handle error handling, caching, or scaling under high traffic in that architecture?`;
+    if (!transcript) {
+      res.status(422).json({
+        error: "Could not detect clear speech in your recording. Please try speaking closer to the mic or switch to Type Answer.",
+      });
+      return;
+    }
 
-    const systemContext = `You are an expert technical interviewer conducting a live software engineering interview. Speak in clear, natural conversational English.
-Candidate GitHub Profile:
-${typeof interview.githubMetadata === "string" ? interview.githubMetadata : JSON.stringify(interview.githubMetadata)}
+    const previousUserCount = interview.conversations.filter((m: any) => m.type === "User").length;
+    const answerCount = previousUserCount + 1;
 
-Current conversation turns above are the interview history. The user will now provide a new answer via the attached audio recording.
-Instructions:
-1. Listen closely to what the candidate answered in the audio.
-2. Provide a 1-sentence natural reaction acknowledging their answer.
-3. Ask the next technical question (diving into system design, scalability, algorithms, edge cases, or database optimization).
-4. If 3 or more questions have been answered in total, conclude the interview politely and instruct the candidate to click End Session.
-5. IMPORTANT: Output ONLY clean conversational sentences. Do NOT use markdown symbols, bullet points, asterisks, bold text, or headers.
-Keep your response concise (2-3 sentences max).`;
-
-    const audioBase64 = audioBuffer.toString("base64");
-
-    const fullContents = [
-      ...conversationHistory,
-      {
-        role: "user",
-        parts: [
-          { text: systemContext },
-          {
-            inlineData: {
-              mimeType: "audio/webm",
-              data: audioBase64,
-            },
-          },
-        ],
-      },
-    ];
-
-    let assistantText = await callGemini(fullContents, defaultFollowUp);
+    const turnResult = await generateInterviewTurn({
+      repos,
+      history: interview.conversations.map((m: any) => ({
+        type: m.type,
+        message: m.message,
+      })),
+      latestAnswer: transcript,
+      answerCount,
+    });
 
     await prisma.message.create({
       data: {
         interviewId: req.params.interviewId,
         type: "User",
-        message: "(Candidate Voice Response)",
+        message: transcript,
       },
     });
 
@@ -297,66 +322,113 @@ Keep your response concise (2-3 sentences max).`;
       data: {
         interviewId: req.params.interviewId,
         type: "Assistant",
-        message: assistantText,
+        message: turnResult.text,
       },
     });
 
-    res.json({ text: assistantText });
+    res.json({
+      text: turnResult.text,
+      userTranscript: transcript,
+      sttProvider,
+      provider: turnResult.provider,
+      model: turnResult.model,
+      turnCount: answerCount,
+      totalQuestions: TOTAL_QUESTIONS,
+      isComplete: answerCount >= TOTAL_QUESTIONS,
+    });
   } catch (error) {
     console.error("Session error:", error);
-    res.status(500).json({ error: "Failed to process audio" });
+    res.status(500).json({ error: "Failed to process interview response" });
   }
 });
 
 app.post("/api/v1/session/user/response/:interviewId", async (req, res) => {
-  const { message } = req.body;
+  const { message } = req.body || {};
+  if (!message || typeof message !== "string" || !message.trim()) {
+    res.status(400).json({ error: "Missing message" });
+    return;
+  }
   await prisma.message.create({
     data: {
       interviewId: req.params.interviewId!,
       type: "User",
-      message: message,
+      message: message.trim(),
     },
   });
   res.json({ success: true });
 });
 
-app.get("/api/v1/result/:interviewId", async (req, res) => {
-  const interview = await prisma.interview.findFirst({
-    where: { id: req.params.interviewId },
-    include: { conversations: true },
-  });
-
-  if (!interview) {
-    res.status(411).json({ message: "Interview not found" });
-    return;
-  }
-
-  res.json({
-    score: interview?.score,
-    feedback: interview?.feedback,
-    transcript: interview?.conversations.map((c) => ({
-      type: c.type,
-      content: c.message,
-      createdAt: c.createdAt,
-    })),
-    status: interview.status,
-  });
-
-  if (interview.status != "Done") {
-    const result = await calculateResult(interview.conversations);
-
-    await prisma.interview.update({
+app.post("/api/v1/result/:interviewId/evaluate", async (req, res) => {
+  try {
+    await runSingleFlightEvaluation(req.params.interviewId);
+    const updated = await prisma.interview.findFirst({
       where: { id: req.params.interviewId },
-      data: {
-        status: "Done",
-        feedback: result.feedback,
-        score: result.score,
-      },
+      include: { conversations: { orderBy: { createdAt: "asc" } } },
     });
+    if (!updated) {
+      res.status(404).json({ message: "Interview not found" });
+      return;
+    }
+    res.json({
+      score: updated.score,
+      feedback: updated.feedback,
+      repos: parseGitHubMetadata(updated.githubMetadata),
+      transcript: updated.conversations.map((c: any) => ({
+        type: c.type,
+        content: c.message,
+        createdAt: c.createdAt,
+      })),
+      status: updated.status,
+    });
+  } catch (err) {
+    console.error("Evaluation trigger error:", err);
+    res.status(500).json({ message: "Failed to evaluate interview" });
+  }
+});
+
+app.get("/api/v1/result/:interviewId", async (req, res) => {
+  try {
+    let interview = await prisma.interview.findFirst({
+      where: { id: req.params.interviewId },
+      include: { conversations: { orderBy: { createdAt: "asc" } } },
+    });
+
+    if (!interview) {
+      res.status(404).json({ message: "Interview not found" });
+      return;
+    }
+
+    if (interview.status !== "Done") {
+      await runSingleFlightEvaluation(req.params.interviewId);
+      interview = await prisma.interview.findFirst({
+        where: { id: req.params.interviewId },
+        include: { conversations: { orderBy: { createdAt: "asc" } } },
+      });
+    }
+
+    res.json({
+      score: interview?.score ?? 0,
+      feedback: interview?.feedback ?? "",
+      repos: parseGitHubMetadata(interview?.githubMetadata),
+      transcript:
+        interview?.conversations.map((c: any) => ({
+          type: c.type,
+          content: c.message,
+          createdAt: c.createdAt,
+        })) ?? [],
+      status: interview?.status ?? "Done",
+    });
+  } catch (err) {
+    console.error("Result fetch error:", err);
+    res.status(500).json({ message: "Failed to fetch interview results" });
   }
 });
 
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
-});
+if (import.meta.main) {
+  app.listen(PORT, () => {
+    console.log(`Server listening on port ${PORT}`);
+  });
+}
+
+export { app };
