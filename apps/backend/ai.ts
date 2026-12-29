@@ -435,7 +435,9 @@ function extractAnswerConcepts(text: string): string[] {
     "embedding", "cache", "rate limit", "index", "prisma", "orm", "async",
   ];
   const lower = (text || "").toLowerCase();
-  return vocab.filter((term) => lower.includes(term));
+  return vocab
+    .filter((term) => lower.includes(term))
+    .sort((a, b) => lower.indexOf(a) - lower.indexOf(b));
 }
 
 export function buildRepoAwareFallbackFollowUp(
