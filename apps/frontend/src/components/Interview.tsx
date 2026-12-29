@@ -562,7 +562,7 @@ export function Interview() {
         <section className="z-10 max-w-5xl mx-auto w-full px-4 md:px-8 pb-4">
           <div className="w-full max-h-44 overflow-y-auto px-4 py-3 rounded-2xl bg-card/60 border border-white/10 space-y-2 text-xs">
             <div className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground pb-1 border-b border-white/5">
-              Conversation Transcript ({transcriptLog.length} messages)
+              Conversation Transcript ({transcriptLog.length === 1 ? "1 message" : `${transcriptLog.length} messages`})
             </div>
             {transcriptLog.slice(-8).map((t, idx) => (
               <div
